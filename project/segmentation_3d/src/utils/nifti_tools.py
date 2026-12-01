@@ -3,6 +3,7 @@ import logging
 from typing import List
 import numpy as np
 import nibabel as nib
+from scipy import ndimage
 
 logger = logging.getLogger(__name__)
 
@@ -97,3 +98,49 @@ def mask_array_combiner(priority_mask: np.ndarray, secondary_mask: np.ndarray) -
     truth_table = (priority_mask == 0) & (secondary_mask != 0)
     np.putmask(priority_mask, truth_table, np.max(secondary_mask))
     return priority_mask
+
+def keep_largest_component(mask: np.ndarray) -> tuple[np.ndarray, int]:
+    """
+    Keep only the largest component by voxel count
+    """
+    labeled, n_components = ndimage.label(mask, structure=np.ones((3, 3, 3)))
+    if n_components <= 1:
+        return mask, 0
+    sizes = np.bincount(labeled[labeled > 0])
+    return labeled == sizes.argmax(), n_components - 1
+
+def keep_largest_component_per_label(input_dir: str, output_dir: str, structure_names: dict):
+    """
+    For every multi label <case>.nii.gz in input_dir, keep only the largest 3D connected
+    component of each structure. Removed voxels become background.
+
+    Inputs:
+        input_dir - folder of nnU-Net multi-label predictions
+        output_dir - folder to write the postprocessed predictions into
+        structure_names - {mask value: structure name}, from dataset.json
+    """
+    os.makedirs(output_dir, exist_ok=True)
+
+    for filename in sorted(f for f in os.listdir(input_dir) if f.endswith(".nii.gz")):
+        nifti = nib.load(os.path.join(input_dir, filename))
+        mask = np.asanyarray(nifti.dataobj)
+        output = np.zeros_like(mask)
+
+        for value, name in sorted(structure_names.items()):
+            structure_mask = mask == value
+            voxels_before = int(structure_mask.sum())
+            if voxels_before == 0:
+                continue
+
+            structure_mask, n_islands_removed = keep_largest_component(structure_mask)
+            voxels_removed = voxels_before - int(structure_mask.sum())
+            if n_islands_removed > 0:
+                logger.info(f"{filename} {name}: Removed {n_islands_removed} island(s), "
+                            f"{voxels_removed} of {voxels_before} voxels.")
+            else:
+                logger.info(f"{filename} {name}: No islands removed.")
+
+            output[structure_mask] = value
+
+        nib.save(nib.Nifti1Image(output, nifti.affine, nifti.header),
+                 os.path.join(output_dir, filename))
