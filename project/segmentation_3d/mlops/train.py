@@ -12,6 +12,7 @@ from src.dataset_builder import DatasetBuilder_nnUNetV2
 import src.nnunet.commands as commands
 import src.nnunet.runtime as nnunet_runtime
 import src.nnunet.mlflow_logging as nnunet_mlflow
+import src.utils.nifti_tools as nifti_tools
 import src.utils.rtstruct_tools as rtstruct_tools
 
 logger = logging.getLogger(__name__)
@@ -189,18 +190,15 @@ def train(data, config):
     logger.info(f"nnUNetv2_predict: {cmd}")
     nnunet_runtime.run_command(cmd, artifact_dir=artifact_dir)
 
-    # nnUNetv2 postprocessing (test set)
-    if spec.use_npz:
-        postprocessing_file = nnunet_runtime.locate_file(artifact_dir, "postprocessing.pkl")
-        cmd = commands.apply_postprocessing_command(spec, test_labels_dir, test_labels_pp_dir, postprocessing_file)
-        logger.info(f"nnUNetv2_apply_postprocessing: {cmd}")
-        nnunet_runtime.run_command(cmd, artifact_dir=artifact_dir)
-    else:
-        logger.info("Skipping nnUNetv2_apply_postprocessing ...")
-
-    # The final test predictions: postprocessed if we produced them, raw predictions otherwise.
-    test_pred_dir = test_labels_pp_dir if spec.use_npz else test_labels_dir
+    # Postprocessing (test set): keep only the largest 3D connected component of each
+    # structure, as requested by RT. Replaces nnU-Net's postprocessing.
     dataset_json = os.path.join(raw_dataset_dir, "dataset.json")
+    nifti_tools.keep_largest_component_per_label(
+        input_dir=test_labels_dir,
+        output_dir=test_labels_pp_dir,
+        structure_names=rtstruct_tools.structure_names_from_dataset_json(dataset_json),
+    )
+    test_pred_dir = test_labels_pp_dir
 
     # nnUNetv2 evaluate (test set). Score the final test predictions against the test ground
     # truth (labelsTs) and output test set figures.
